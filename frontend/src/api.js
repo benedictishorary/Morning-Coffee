@@ -38,12 +38,12 @@ async function request(path, options = {}, timeoutMs = 15000) {
 
 export const api = {
   baseUrl: API_BASE,
-  health: () => request("/health", {}, 8000),
+  health: () => request("/health", {}, 45000),
   connect: () => request("/auth/connect", { method: "POST" }, 120000),
-  logout: () => request("/auth/logout", { method: "POST" }, 8000),
+  logout: () => request("/auth/logout", { method: "POST" }, 15000),
   runTriage: (maxResults = 10) =>
     request(`/triage/run?max_results=${encodeURIComponent(maxResults)}`, { method: "POST" }, 90000),
-  getPending: () => request("/triage/pending", {}, 10000),
+  getPending: () => request("/triage/pending", {}, 30000),
   decide: (threadId, payload) =>
     request(
       `/triage/${encodeURIComponent(threadId)}/decide`,
