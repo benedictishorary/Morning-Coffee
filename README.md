@@ -24,12 +24,16 @@ flowchart TD
 
 ## Key Features
 
-- **Human-in-the-Loop Safety Gate:** `interrupt_before=["execute_actions"]` pauses every actionable thread in SQLite before sending any email or creating any calendar event. `execute_actions` refuses to run without an explicit human decision.
-- **Durable State:** Every thread is checkpointed in `data/checkpoints.db` via LangGraph's `SqliteSaver` (WAL mode), surviving server restarts.
-- **Structured Outputs & Flexible LLM Support:** Supports local **Ollama** (e.g., `llama3.1:8b` / `llama3.2:3b`), **OpenAI** (`gpt-4o-mini`), or zero-dependency **heuristic** classification.
-- **Security Hygiene:** Wraps all untrusted email fields (`sender`, `received_at`, `subject`, `body`) inside `<untrusted_email>...</untrusted_email>` delimiters with closing-tag neutralization, strips CRLF header injection characters on outbound mail, bounds batch sizes (`1–25`), and clears SQLite checkpoints on logout.
-- **Morning Coffee Web UI:** Responsive 3-pane React dashboard with resizable panes, filter rail (`All`, `Awaiting Approval`, `High Urgency`, `Meeting Requests`), Google profile sign-in/log-out flow, inline draft editing with `[Your Name]` placeholder guard, and a portrait mobile drawer + slide-in review panel.
-- **Zero-Credential Demo Mode:** `DRY_RUN=true` runs the entire backend, frontend, and test suite with realistic mock Gmail threads and Calendar busy blocks.
+- **Human-in-the-Loop Safety Gate:** `interrupt_before=["execute_actions"]` pauses every actionable thread in SQLite before sending any email or creating any calendar event. `execute_actions` requires an explicit human decision before running.
+- **Durable Checkpointing:** Every thread is persisted in `data/checkpoints.db` via LangGraph's `SqliteSaver` (WAL mode), so pending approvals survive server restarts.
+- **Pluggable LLM Support:** Works with local **Ollama** (e.g., `llama3.1:8b` / `llama3.2:3b`), **OpenAI** (`gpt-4o-mini`), or zero-dependency **heuristic** classification.
+- **Security Hygiene:** Wraps all untrusted email fields (`sender`, `received_at`, `subject`, `body`) inside `<untrusted_email>...</untrusted_email>` delimiters with closing-tag escaping, strips CRLF header characters on outbound mail, bounds batch sizes (`1–25`), and clears SQLite checkpoints on logout.
+- **Morning Coffee Web UI:**
+  - Editorial landing page with one-click Google sign-in and an interactive **Try the Demo** mode.
+  - Resizable 3-pane desktop layout with spotlight search, filter rail (`All`, `Awaiting Approval`, `High Urgency`, `Meeting Requests`), Google profile avatar, and inline draft editing with a `[Your Name]` placeholder guard.
+  - Built-in **Settings** panel featuring 3 coffee-house themes (**Americano**, **Matcha**, **Latte**), background switcher, content font-size scaling, batch size, default signature, and toast preferences (persisted in `localStorage`).
+  - Portrait mobile layout with hamburger drawer and smooth right slide-in review panel.
+- **Zero-Credential Dry Run:** `DRY_RUN=true` runs the full backend, frontend, and test suite with realistic mock Gmail threads and Calendar busy blocks.
 
 ---
 
@@ -38,25 +42,29 @@ flowchart TD
 ```text
 EmailAssistant/
 ├── app/
-│   ├── config.py          # Environment settings (DRY_RUN, TIMEZONE, LLM & OAuth config)
-│   ├── schemas.py         # Pydantic v2 models (CalendarSlot, EmailTriage, DraftAction, DecisionRequest)
-│   ├── prompts.py         # Triage & drafting prompts + untrusted email delimiter wrapper
-│   ├── graph.py           # LangGraph state, nodes, conditional routing, SQLite checkpointer
-│   ├── main.py            # FastAPI routes (/health, /auth/*, /triage/*)
+│   ├── config.py            # Environment settings (DRY_RUN, TIMEZONE, LLM, CORS & OAuth config)
+│   ├── schemas.py           # Pydantic v2 models (CalendarSlot, EmailTriage, DraftAction, DecisionRequest)
+│   ├── prompts.py           # Triage & drafting prompts + untrusted email delimiter wrapper
+│   ├── graph.py             # LangGraph state, nodes, conditional routing, SQLite WAL checkpointer
+│   ├── main.py              # FastAPI routes (/health, /auth/*, /triage/*)
 │   └── tools/
 │       ├── gmail_client.py  # Gmail & Google profile OAuth wrapper + DRY_RUN mock inbox/send log
 │       └── gcal_client.py   # Google Calendar OAuth wrapper + DRY_RUN free/busy & event log
 ├── frontend/
 │   ├── index.html
 │   ├── package.json
+│   ├── public/
+│   │   ├── background.jpg
+│   │   └── coffee.jpg
 │   └── src/
-│       ├── main.jsx       # React entrypoint
-│       ├── api.js         # Backend API client with timeouts
-│       ├── App.jsx        # Morning Coffee 3-pane dashboard & mobile portrait layout
-│       └── style.css      # Styling, responsive rules, and transitions
+│       ├── main.jsx         # React entrypoint
+│       ├── api.js           # Backend API client with timeouts
+│       ├── demoData.js      # Interactive client-side demo dataset
+│       ├── App.jsx          # Landing page, 3-pane dashboard, Settings & mobile layout
+│       └── style.css        # Themes (Americano, Matcha, Latte), animations & responsive styles
 ├── tests/
-│   ├── test_schemas.py    # Schema validation & prompt delimiter escaping tests
-│   └── test_workflow.py   # Routing, pause/resume, security guards, and API endpoint tests
+│   ├── test_schemas.py      # Schema validation & prompt delimiter escaping tests
+│   └── test_workflow.py     # Routing, pause/resume, security guards, and API endpoint tests
 ├── .env.example
 ├── requirements.txt
 └── README.md
@@ -88,7 +96,7 @@ cd frontend
 npm install
 npm run dev
 ```
-Open **`http://localhost:5173`** in your browser and click the green **▶** button in the top right to run triage.
+Open **`http://localhost:5173`** in your browser and click **Run Triage**.
 
 ---
 
@@ -107,7 +115,7 @@ Open **`http://localhost:5173`** in your browser and click the green **▶** but
    OLLAMA_MODEL=llama3.1:8b
    OLLAMA_BASE_URL=http://127.0.0.1:11434
    ```
-5. Start Ollama (`ollama serve`), restart `uvicorn`, and click **Connect Your Email** in the Morning Coffee welcome screen to authorize once (`token.json` is saved locally and git-ignored).
+5. Start Ollama (`ollama serve`), restart `uvicorn`, and click **Connect Your Email** on the landing page (`token.json` is saved locally and git-ignored).
 
 ---
 
@@ -129,4 +137,4 @@ Open **`http://localhost:5173`** in your browser and click the green **▶** but
 ```powershell
 pytest -v
 ```
-Tests automatically run in isolated `DRY_RUN` mode with a temporary SQLite database, verifying schema validation, delimiter escaping, CRLF header stripping, conditional routing, HITL pause/resume, logout state isolation, and FastAPI status codes.
+Tests run automatically in isolated `DRY_RUN` mode with a temporary SQLite database, verifying schema validation, delimiter escaping, CRLF header stripping, conditional routing, HITL pause/resume, logout state isolation, and FastAPI status codes.

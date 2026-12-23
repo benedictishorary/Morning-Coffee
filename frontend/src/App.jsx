@@ -9,13 +9,16 @@ import {
   Menu,
   Play,
   RefreshCw,
+  Search,
   Send,
+  Settings,
   Sparkles,
   User,
   X,
   XCircle,
 } from "lucide-react";
 import { api } from "./api.js";
+import { DEMO_HEALTH, DEMO_PENDING_ITEMS } from "./demoData.js";
 
 function CoffeeMailLogo({ size = 36 }) {
   return (
@@ -111,11 +114,39 @@ function extractFirstName(emailAddress) {
   return first.charAt(0).toUpperCase() + first.slice(1);
 }
 
+const THEME_OPTIONS = [
+  { id: "americano", name: "Americano", swatches: ["#1e120c", "#3a251a", "#d49b35"] },
+  { id: "matcha", name: "Matcha", swatches: ["#16241a", "#26402d", "#9db882"] },
+  { id: "latte", name: "Latte", swatches: ["#e6dac7", "#f7f1e6", "#a86434"] },
+];
+
+const BG_OPTIONS = [
+  { id: "forest", label: "Forest" },
+  { id: "coffee", label: "Coffee" },
+  { id: "solid", label: "Minimal" },
+];
+
+const FONT_SIZE_OPTIONS = [
+  { id: "sm", label: "Small" },
+  { id: "md", label: "Medium" },
+  { id: "lg", label: "Large" },
+];
+
+function readPref(key, fallback) {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function App() {
   const [health, setHealth] = useState(null);
   const [offlineError, setOfflineError] = useState("");
   const [pending, setPending] = useState([]);
   const [activeFilter, setActiveFilter] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
 
   const [subjectDraft, setSubjectDraft] = useState("");
@@ -126,9 +157,19 @@ export default function App() {
 
   const [runningTriage, setRunningTriage] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState(null);
+
+  // User preferences persisted in localStorage
+  const [theme, setTheme] = useState(() => readPref("mc_theme", "americano"));
+  const [bgStyle, setBgStyle] = useState(() => readPref("mc_bg", "forest"));
+  const [fontSize, setFontSize] = useState(() => readPref("mc_font", "md"));
+  const [triageBatch, setTriageBatch] = useState(() => Number(readPref("mc_batch", "5")) || 5);
+  const [toastsEnabled, setToastsEnabled] = useState(() => readPref("mc_toasts", "true") !== "false");
+  const [signatureName, setSignatureName] = useState(() => readPref("mc_signature", ""));
 
   const [railWidth, setRailWidth] = useState(255);
   const [listWidth, setListWidth] = useState(360);
@@ -137,9 +178,26 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
-  const showToast = useCallback((type, message) => {
-    setToast({ type, message });
-  }, []);
+  const showToast = useCallback(
+    (type, message) => {
+      if (type !== "error" && !toastsEnabled) return;
+      setToast({ type, message });
+    },
+    [toastsEnabled]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("mc_theme", theme);
+      localStorage.setItem("mc_bg", bgStyle);
+      localStorage.setItem("mc_font", fontSize);
+      localStorage.setItem("mc_batch", String(triageBatch));
+      localStorage.setItem("mc_toasts", String(toastsEnabled));
+      localStorage.setItem("mc_signature", signatureName);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme, bgStyle, fontSize, triageBatch, toastsEnabled, signatureName]);
 
   useEffect(() => {
     if (!toast) return;
@@ -158,11 +216,11 @@ export default function App() {
 
     const handleMouseMove = (e) => {
       if (resizingPane === "rail") {
-        const maxRail = Math.max(200, window.innerWidth - listWidth - 360);
-        setRailWidth(Math.min(Math.max(e.clientX, 160), maxRail));
+        const maxRail = Math.min(480, Math.max(200, window.innerWidth - listWidth - 260));
+        setRailWidth(Math.min(Math.max(e.clientX - 8, 150), maxRail));
       } else if (resizingPane === "list") {
-        const nextList = e.clientX - railWidth - 28;
-        const maxList = Math.max(260, window.innerWidth - railWidth - 360);
+        const nextList = e.clientX - railWidth - 9;
+        const maxList = Math.max(260, window.innerWidth - railWidth - 260);
         setListWidth(Math.min(Math.max(nextList, 220), maxList));
       }
     };
@@ -185,7 +243,7 @@ export default function App() {
       setPending(items);
       setSelectedId((prev) => {
         if (prev && items.some((item) => item.thread_id === prev)) return prev;
-        return items[0]?.thread_id ?? null;
+        return null;
       });
     } catch (err) {
       setOfflineError(err.message || "Could not reach backend API.");
@@ -208,23 +266,26 @@ export default function App() {
   }, [pending]);
 
   const filteredItems = useMemo(() => {
+    let items = pending;
     if (activeFilter === "high") {
-      return pending.filter((i) => i.triage.urgency === "high");
+      items = items.filter((i) => i.triage.urgency === "high");
+    } else if (activeFilter === "meetings") {
+      items = items.filter((i) => i.triage.needs_calendar);
     }
-    if (activeFilter === "meetings") {
-      return pending.filter((i) => i.triage.needs_calendar);
-    }
-    return pending;
-  }, [pending, activeFilter]);
 
-  // Keep selection inside the currently active filter
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((i) => {
+      const haystack = `${i.sender} ${i.subject} ${i.triage?.summary || ""} ${i.triage?.category || ""}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [pending, activeFilter, searchQuery]);
+
+  // Clear selection if the selected item is no longer in the active filter
   useEffect(() => {
-    if (filteredItems.length === 0) {
+    if (selectedId && !filteredItems.some((item) => item.thread_id === selectedId)) {
       setSelectedId(null);
-      return;
-    }
-    if (!filteredItems.some((item) => item.thread_id === selectedId)) {
-      setSelectedId(filteredItems[0].thread_id);
+      setMobileDetailOpen(false);
     }
   }, [filteredItems, selectedId]);
 
@@ -243,11 +304,15 @@ export default function App() {
       return;
     }
     setSubjectDraft(selected.draft.email_subject);
-    setBodyDraft(selected.draft.email_body);
+    const trimmedSig = signatureName.trim();
+    const initialBody = trimmedSig
+      ? selected.draft.email_body.replace(/\[your\s*name\]/gi, trimmedSig)
+      : selected.draft.email_body;
+    setBodyDraft(initialBody);
     setSelectedSlot(selected.draft.calendar_slot || null);
     setRejectNotes("");
     setNameWarning("");
-  }, [selected]);
+  }, [selected, signatureName]);
 
   const hasEdits = useMemo(() => {
     if (!selected) return false;
@@ -276,16 +341,38 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!showLogoutConfirm) return;
+    if (!showLogoutConfirm && !showSettings) return;
     const onKeyDown = (e) => {
-      if (e.key === "Escape") setShowLogoutConfirm(false);
+      if (e.key === "Escape") {
+        setShowLogoutConfirm(false);
+        setShowSettings(false);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showLogoutConfirm]);
+  }, [showLogoutConfirm, showSettings]);
+
+  const handleTryDemo = () => {
+    setDemoMode(true);
+    setOfflineError("");
+    setHealth(DEMO_HEALTH);
+    setPending(DEMO_PENDING_ITEMS);
+    setSelectedId(null);
+    setActiveFilter("all");
+    setSearchQuery("");
+    showToast("success", "Demo mode active — try reviewing, editing, approving, or rejecting!");
+  };
 
   const handleLogout = async () => {
     setShowLogoutConfirm(false);
+    if (demoMode) {
+      setDemoMode(false);
+      setPending([]);
+      setSelectedId(null);
+      setMobileDetailOpen(false);
+      await loadData();
+      return;
+    }
     try {
       await api.logout();
       setPending([]);
@@ -301,6 +388,11 @@ export default function App() {
   };
 
   const handleRunTriage = async () => {
+    if (demoMode) {
+      setPending(DEMO_PENDING_ITEMS);
+      showToast("success", "Demo triage complete: 3 awaiting approval, 1 newsletter skipped.");
+      return;
+    }
     setRunningTriage(true);
     const pollTimer = setInterval(async () => {
       try {
@@ -312,7 +404,7 @@ export default function App() {
     }, 3000);
 
     try {
-      const res = await api.runTriage(5);
+      const res = await api.runTriage(triageBatch);
       showToast(
         "success",
         `Processed ${res.processed} email(s): ${res.paused_for_approval.length} awaiting approval, ${res.skipped.length} skipped.`
@@ -334,6 +426,17 @@ export default function App() {
     }
 
     setNameWarning("");
+    if (demoMode) {
+      const calNote = selected.draft.create_calendar_event ? " + calendar event created (demo)" : " (demo)";
+      setPending((prev) => prev.filter((item) => item.thread_id !== selected.thread_id));
+      setSelectedId(null);
+      setMobileDetailOpen(false);
+      showToast(
+        "success",
+        `${hasEdits ? "Edited reply sent" : "Reply approved & sent"}${calNote}.`
+      );
+      return;
+    }
     setSubmitting(true);
     try {
       const payload = hasEdits
@@ -362,6 +465,13 @@ export default function App() {
 
   const handleReject = async () => {
     if (!selected) return;
+    if (demoMode) {
+      setPending((prev) => prev.filter((item) => item.thread_id !== selected.thread_id));
+      setSelectedId(null);
+      setMobileDetailOpen(false);
+      showToast("success", `Rejected "${selected.subject}". Nothing was sent.`);
+      return;
+    }
     setSubmitting(true);
     try {
       await api.decide(selected.thread_id, {
@@ -382,66 +492,122 @@ export default function App() {
   const displayName = health?.display_name || extractFirstName(health?.email_address);
   const avatarUrl = !avatarFailed ? health?.avatar_url : null;
 
-  // Dedicated centered welcome screen when email is not connected yet
+  // Editorial scrollable landing page when email is not connected yet
   if (health && !health.connected) {
     return (
-      <div key="welcome-view" className="welcome-screen">
-        <div className="welcome-card">
-          <div className="welcome-logo">
-            <CoffeeMailLogo size={54} />
-          </div>
-          <h1 className="welcome-title">Welcome to Morning Coffee</h1>
-          <p className="welcome-subtitle">
-            Your calm, human-in-the-loop assistant for triaging unread emails and checking your
-            calendar before anything is ever sent.
-          </p>
-          <p className="welcome-prompt">Connect your email to get started.</p>
-          <button
-            className="btn btn-primary welcome-btn"
-            onClick={handleConnectEmail}
-            disabled={connecting}
-          >
-            {connecting ? (
-              <>
-                <RefreshCw size={17} className="spin" />
-                Waiting for Google sign-in...
-              </>
-            ) : (
-              "Connect Your Email"
-            )}
-          </button>
-        </div>
+      <div key="welcome-view" className="landing-page" id="landing-top">
+        {/* Section 1: Full-viewport Coffee Hero */}
+        <section className="landing-hero">
+          <nav className="landing-nav" aria-label="Landing navigation">
+            <a href="#landing-connect" className="landing-nav-link">
+              About Us
+            </a>
+            <a href="#landing-contact" className="landing-nav-link">
+              Contact
+            </a>
+            <button
+              type="button"
+              className="landing-nav-link"
+              onClick={handleConnectEmail}
+              disabled={connecting}
+            >
+              {connecting ? "Signing In..." : "Sign In"}
+            </button>
+          </nav>
 
-        {showLogoutConfirm && (
-          <div
-            className="modal-backdrop"
-            onClick={() => setShowLogoutConfirm(false)}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="logout-confirm-title"
-          >
-            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-              <h3 id="logout-confirm-title" className="modal-title">
-                Are you sure?
-              </h3>
-              <p className="modal-text">
-                Logging out will disconnect your Google account from Morning Coffee until you sign
-                in again.
-              </p>
-              <div className="modal-actions">
+          <div className="landing-hero-center">
+            <h1 className="landing-title">Morning coffee</h1>
+            <p className="landing-subtext">
+              CALM, HUMAN-IN-THE-LOOP EMAIL &amp; CALENDAR TRIAGE.
+              <br />
+              NOTHING IS EVER SENT WITHOUT YOUR APPROVAL.
+            </p>
+          </div>
+
+          <a href="#landing-connect" className="landing-scroll-hint" aria-label="Scroll to connect">
+            ↓
+          </a>
+        </section>
+
+        {/* Section 2: Very dark brown textured editorial band */}
+        <section className="landing-band" id="landing-connect">
+          <div className="landing-band-inner">
+            <div className="landing-eyebrow">PERSONAL INBOX · ASIA / KOLKATA</div>
+            <div className="landing-mark">
+              <CoffeeMailLogo size={48} />
+            </div>
+            <h2 className="landing-editorial-heading">Begin your morning calmly</h2>
+            <p className="landing-editorial-copy">
+              Connect your Gmail &amp; Google Calendar to triage unread threads, spot schedule
+              conflicts, and review every drafted reply before anything leaves your inbox.
+            </p>
+
+            <div className="landing-cta-wrap">
+              <button
+                className="landing-connect-btn"
+                onClick={handleConnectEmail}
+                disabled={connecting}
+              >
+                {connecting ? (
+                  <>
+                    <RefreshCw size={16} className="spin" />
+                    WAITING FOR GOOGLE SIGN-IN...
+                  </>
+                ) : (
+                  "CONNECT YOUR EMAIL"
+                )}
+              </button>
+
+              <div className="landing-demo-row">
                 <button
-                  className="btn btn-secondary"
-                  onClick={() => setShowLogoutConfirm(false)}
+                  type="button"
+                  className="welcome-demo-link"
+                  onClick={handleTryDemo}
+                  disabled={connecting}
                 >
-                  Cancel
-                </button>
-                <button className="btn btn-danger" onClick={handleLogout}>
-                  Yes, Log Out
+                  or try the demo
                 </button>
               </div>
             </div>
           </div>
-        )}
+        </section>
+
+        {/* Section 3: Atmospheric closing strip */}
+        <footer className="landing-footer" id="landing-contact">
+          <div className="landing-footer-inner">
+            <div className="landing-footer-mark">
+              <CoffeeMailLogo size={36} />
+            </div>
+            <p className="landing-footer-quote">
+              Every reply paused at the approval gate. Every morning unhurried.
+            </p>
+            <div className="landing-footer-brand">Morning Coffee</div>
+            <div className="landing-social-links">
+              <a
+                href="https://github.com/benedictishorary"
+                target="_blank"
+                rel="noreferrer"
+                className="landing-social-link"
+              >
+                GitHub
+              </a>
+              <span className="landing-social-dot" aria-hidden="true">·</span>
+              <a
+                href="https://www.linkedin.com/in/benedict-ishorary"
+                target="_blank"
+                rel="noreferrer"
+                className="landing-social-link"
+              >
+                LinkedIn
+              </a>
+              <span className="landing-social-dot" aria-hidden="true">·</span>
+              <span className="landing-social-email">benedictishorary2@gmail.com</span>
+            </div>
+            <a href="#landing-top" className="landing-back-top">
+              ^ BACK TO TOP
+            </a>
+          </div>
+        </footer>
 
         {toast && (
           <div className={`toast ${toast.type === "error" ? "toast-error" : "toast-success"}`}>
@@ -457,23 +623,55 @@ export default function App() {
   }
 
   return (
-    <div key="dashboard-view" className="app-shell">
+    <div
+      key="dashboard-view"
+      className="app-shell"
+      data-theme={theme}
+      data-bg={bgStyle}
+      data-font={fontSize}
+    >
       {/* Top Bar */}
         <header className="topbar">
           <div className="topbar-brand">
             <CoffeeMailLogo size={36} />
-            <h1>Morning Coffee</h1>
+            <h1>Morning coffee</h1>
+          </div>
+
+          <div
+            className="topbar-search-wrap"
+            style={{ left: `${Math.max(railWidth + 9, 195)}px`, width: `${listWidth}px` }}
+          >
+            <Search size={16} className="list-search-icon" />
+            <input
+              type="text"
+              className="list-search-input"
+              placeholder="Search emails..."
+              value={searchQuery}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.currentTarget.blur();
+                  setSearchFocused(false);
+                }
+              }}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Search emails"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="list-search-clear"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setSearchQuery("")}
+                aria-label="Clear search"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
 
           <div className="topbar-right">
-            {health && (
-              <span className="topbar-mode">
-                <span className={health.dry_run ? "mode-badge-dry" : "mode-badge-live"}>
-                  {health.dry_run ? "DRY RUN" : "LIVE GMAIL"}
-                </span>
-                <span>{tz}</span>
-              </span>
-            )}
             <button
               className={`run-icon-btn ${runningTriage ? "is-running" : ""}`}
               onClick={handleRunTriage}
@@ -481,7 +679,7 @@ export default function App() {
               title={runningTriage ? "Running triage..." : "Run Triage"}
               aria-label="Run Triage"
             >
-              {runningTriage ? <RefreshCw size={17} className="spin" /> : <Play size={17} />}
+              {runningTriage ? <RefreshCw size={16} className="spin" /> : <Play size={16} />}
               <span className="run-btn-label">{runningTriage ? "Running..." : "Run Triage"}</span>
             </button>
           </div>
@@ -498,7 +696,7 @@ export default function App() {
         <div
           className={`split-layout ${resizingPane ? "is-resizing" : ""}`}
           style={{
-            gridTemplateColumns: `${railWidth}px 14px ${listWidth}px 14px minmax(320px, 1fr)`,
+            gridTemplateColumns: `${railWidth}px 1px ${listWidth}px 1px minmax(320px, 1fr)`,
           }}
         >
           {/* Column 1: User Greeting + Filter Rail */}
@@ -584,11 +782,11 @@ export default function App() {
                   className="logout-btn"
                   onClick={() => {
                     setMobileMenuOpen(false);
-                    setShowLogoutConfirm(true);
+                    setShowSettings(true);
                   }}
                 >
-                  <LogOut size={16} />
-                  <span>Log Out</span>
+                  <Settings size={16} />
+                  <span>Settings</span>
                 </button>
               </div>
             </div>
@@ -618,9 +816,13 @@ export default function App() {
                     key={item.thread_id}
                     className={`email-row ${item.thread_id === selectedId ? "active" : ""}`}
                     onClick={() => {
-                      setSelectedId(item.thread_id);
-                      setMobileMenuOpen(false);
-                      setMobileDetailOpen(true);
+                      if (item.thread_id === selectedId && window.innerWidth > 768) {
+                        setSelectedId(null);
+                      } else {
+                        setSelectedId(item.thread_id);
+                        setMobileMenuOpen(false);
+                        setMobileDetailOpen(true);
+                      }
                     }}
                   >
                     <div className="email-row-top">
@@ -657,163 +859,322 @@ export default function App() {
             aria-orientation="vertical"
           />
 
-          {/* Column 3: Email Detail + Draft & HITL Actions */}
-          <main className={`detail-pane ${mobileDetailOpen ? "mobile-open" : ""}`}>
-            <button
-              className="mobile-back-btn"
-              onClick={() => setMobileDetailOpen(false)}
-            >
-              <ArrowLeft size={18} />
-              <span>Back to Emails</span>
-            </button>
-            {!selected ? (
-              <div className="empty-pane">
-                <h3>Select an email</h3>
-                <p>
-                  Every action stays paused at the LangGraph approval gate until you approve, edit,
-                  or reject it.
-                </p>
+          {/* Column 3: Email Detail + Draft & HITL Actions — only appears when an email is selected */}
+          {selected && (
+            <main className={`detail-pane ${mobileDetailOpen ? "mobile-open" : ""}`}>
+              <button
+                className="mobile-back-btn"
+                onClick={() => {
+                  setMobileDetailOpen(false);
+                  setSelectedId(null);
+                }}
+              >
+                <ArrowLeft size={18} />
+                <span>Back to Emails</span>
+              </button>
+              <div className="detail-header">
+                <div>
+                  <h2 className="detail-subject">{selected.subject}</h2>
+                  <div className="detail-meta">
+                    <span>From <strong>{selected.sender}</strong></span>
+                    {selected.received_at && (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <Clock size={12} />
+                        {formatReceivedAt(selected.received_at, tz)}
+                      </span>
+                    )}
+                    <span className="tag">{formatCategory(selected.triage.category)}</span>
+                  </div>
+                </div>
+                <span className="urgency-text">{selected.triage.urgency} URGENCY</span>
               </div>
-            ) : (
-              <>
-                <div className="detail-header">
-                  <div>
-                    <h2 className="detail-subject">{selected.subject}</h2>
-                    <div className="detail-meta">
-                      <span>From <strong>{selected.sender}</strong></span>
-                      {selected.received_at && (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <Clock size={12} />
-                          {formatReceivedAt(selected.received_at, tz)}
-                        </span>
-                      )}
-                      <span className="tag">{formatCategory(selected.triage.category)}</span>
-                    </div>
-                  </div>
-                  <span className="urgency-text">{selected.triage.urgency} URGENCY</span>
-                </div>
 
-                {/* Agent Classification & Reasoning */}
+              {/* Agent Classification & Reasoning */}
+              <div className="inset-box">
+                <div className="inset-label">
+                  <Sparkles size={16} />
+                  Agent Classification &amp; Reasoning
+                </div>
+                <p className="reasoning-summary">{selected.triage.summary}</p>
+                <p className="reasoning-detail">{selected.triage.reasoning}</p>
+              </div>
+
+              {/* Calendar Availability (if meeting request) */}
+              {selected.calendar_check?.length > 0 && (
                 <div className="inset-box">
-                  <div className="inset-label">
-                    <Sparkles size={16} />
-                    Agent Classification &amp; Reasoning
-                  </div>
-                  <p className="reasoning-summary">{selected.triage.summary}</p>
-                  <p className="reasoning-detail">{selected.triage.reasoning}</p>
-                </div>
-
-                {/* Calendar Availability (if meeting request) */}
-                {selected.calendar_check?.length > 0 && (
-                  <div className="inset-box">
-                    <div className="inset-label">Google Calendar Availability ({tz})</div>
-                    <div className="slots-grid">
-                      {selected.calendar_check.map((slot, idx) => {
-                        const isSelected =
-                          selectedSlot?.start === slot.start && selectedSlot?.end === slot.end;
-                        return (
-                          <div
-                            key={`${slot.start}-${idx}`}
-                            className={`slot-row ${slot.available ? "free" : "busy"} ${
-                              isSelected ? "selected" : ""
-                            }`}
-                          >
-                            <div>
-                              <div className="slot-time">
-                                {formatSlot(slot.start, tz)} → {formatSlot(slot.end, tz)}
-                              </div>
-                              <div className="slot-note">
-                                {slot.summary || (slot.available ? "Free" : "Busy")}
-                              </div>
+                  <div className="inset-label">Google Calendar Availability ({tz})</div>
+                  <div className="slots-grid">
+                    {selected.calendar_check.map((slot, idx) => {
+                      const isSelected =
+                        selectedSlot?.start === slot.start && selectedSlot?.end === slot.end;
+                      return (
+                        <div
+                          key={`${slot.start}-${idx}`}
+                          className={`slot-row ${slot.available ? "free" : "busy"} ${
+                            isSelected ? "selected" : ""
+                          }`}
+                        >
+                          <div>
+                            <div className="slot-time">
+                              {formatSlot(slot.start, tz)} → {formatSlot(slot.end, tz)}
                             </div>
-                            {slot.available ? (
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                style={{ padding: "5px 10px", fontSize: 13 }}
-                                onClick={() => setSelectedSlot(slot)}
-                              >
-                                {isSelected ? (
-                                  <>
-                                    <Check size={12} /> Selected
-                                  </>
-                                ) : (
-                                  "Use Slot"
-                                )}
-                              </button>
-                            ) : (
-                              <span className="tag tag-busy">Busy</span>
-                            )}
+                            <div className="slot-note">
+                              {slot.summary || (slot.available ? "Free" : "Busy")}
+                            </div>
                           </div>
-                        );
-                      })}
-                    </div>
+                          {slot.available ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: "5px 10px", fontSize: 13 }}
+                              onClick={() => setSelectedSlot(slot)}
+                            >
+                              {isSelected ? (
+                                <>
+                                  <Check size={12} /> Selected
+                                </>
+                              ) : (
+                                "Use Slot"
+                              )}
+                            </button>
+                          ) : (
+                            <span className="tag tag-busy">Busy</span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                )}
+                </div>
+              )}
 
-                {/* Draft Subject */}
-                <div className="field">
-                  <label htmlFor="draft-subject">Draft Subject</label>
+              {/* Draft Subject */}
+              <div className="field">
+                <label htmlFor="draft-subject">Draft Subject</label>
+                <input
+                  id="draft-subject"
+                  className="input"
+                  value={subjectDraft}
+                  onChange={(e) => setSubjectDraft(e.target.value)}
+                />
+              </div>
+
+              {/* Draft Reply Body */}
+              <div className="field">
+                <label htmlFor="draft-body">
+                  Draft Reply Body {hasEdits && <span className="tag" style={{ marginLeft: 6 }}>Edited</span>}
+                </label>
+                <textarea
+                  id="draft-body"
+                  className="textarea"
+                  value={bodyDraft}
+                  onChange={(e) => {
+                    setBodyDraft(e.target.value);
+                    if (nameWarning && !/\[your\s*name\]/i.test(e.target.value)) {
+                      setNameWarning("");
+                    }
+                  }}
+                />
+              </div>
+
+              {/* Action Row */}
+              <div className="action-row">
+                <div className="reject-group">
                   <input
-                    id="draft-subject"
-                    className="input"
-                    value={subjectDraft}
-                    onChange={(e) => setSubjectDraft(e.target.value)}
+                    className="input reject-input"
+                    placeholder="Optional note..."
+                    value={rejectNotes}
+                    onChange={(e) => setRejectNotes(e.target.value)}
                   />
+                  <button
+                    className="btn btn-danger"
+                    onClick={handleReject}
+                    disabled={submitting}
+                  >
+                    <XCircle size={15} /> Reject
+                  </button>
                 </div>
 
-                {/* Draft Reply Body */}
-                <div className="field">
-                  <label htmlFor="draft-body">
-                    Draft Reply Body {hasEdits && <span className="tag" style={{ marginLeft: 6 }}>Edited</span>}
-                  </label>
-                  <textarea
-                    id="draft-body"
-                    className="textarea"
-                    value={bodyDraft}
-                    onChange={(e) => {
-                      setBodyDraft(e.target.value);
-                      if (nameWarning && !/\[your\s*name\]/i.test(e.target.value)) {
-                        setNameWarning("");
-                      }
-                    }}
-                  />
+                <div className="approve-col">
+                  <button
+                    className="btn btn-primary"
+                    onClick={handleApproveOrEdit}
+                    disabled={submitting || !bodyDraft.trim()}
+                  >
+                    {submitting ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
+                    {hasEdits ? "Save Edit & Send" : "Approve & Send"}
+                  </button>
+                  {nameWarning && <span className="name-warning">{nameWarning}</span>}
                 </div>
-
-                {/* Action Row */}
-                <div className="action-row">
-                  <div className="reject-group">
-                    <input
-                      className="input reject-input"
-                      placeholder="Optional note..."
-                      value={rejectNotes}
-                      onChange={(e) => setRejectNotes(e.target.value)}
-                    />
-                    <button
-                      className="btn btn-danger"
-                      onClick={handleReject}
-                      disabled={submitting}
-                    >
-                      <XCircle size={15} /> Reject
-                    </button>
-                  </div>
-
-                  <div className="approve-col">
-                    <button
-                      className="btn btn-primary"
-                      onClick={handleApproveOrEdit}
-                      disabled={submitting || !bodyDraft.trim()}
-                    >
-                      {submitting ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
-                      {hasEdits ? "Save Edit & Send" : "Approve & Send"}
-                    </button>
-                    {nameWarning && <span className="name-warning">{nameWarning}</span>}
-                  </div>
-                </div>
-              </>
-            )}
-          </main>
+              </div>
+            </main>
+          )}
         </div>
+
+        {searchFocused && (
+          <div
+            className="search-dim-overlay"
+            onClick={() => setSearchFocused(false)}
+            aria-hidden="true"
+          />
+        )}
+
+        {showSettings && (
+          <div
+            className="modal-backdrop"
+            onClick={() => setShowSettings(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-modal-title"
+          >
+            <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="settings-header">
+                <h3 id="settings-modal-title" className="settings-title">
+                  Settings
+                </h3>
+                <button
+                  type="button"
+                  className="settings-close-btn"
+                  onClick={() => setShowSettings(false)}
+                  aria-label="Close settings"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="settings-body">
+                {/* Theme Palette */}
+                <div className="settings-group">
+                  <div className="settings-label">Theme Palette</div>
+                  <div className="theme-grid">
+                    {THEME_OPTIONS.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`theme-option ${theme === t.id ? "active" : ""}`}
+                        onClick={() => setTheme(t.id)}
+                      >
+                        <span className="theme-swatches">
+                          {t.swatches.map((hex) => (
+                            <span
+                              key={hex}
+                              className="swatch-dot"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </span>
+                        <span>{t.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Background */}
+                <div className="settings-group">
+                  <div className="settings-label">Background</div>
+                  <div className="segmented-row">
+                    {BG_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`seg-btn ${bgStyle === opt.id ? "active" : ""}`}
+                        onClick={() => setBgStyle(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Content Font Size */}
+                <div className="settings-group">
+                  <div className="settings-label">Content Font Size</div>
+                  <div className="segmented-row">
+                    {FONT_SIZE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`seg-btn ${fontSize === opt.id ? "active" : ""}`}
+                        onClick={() => setFontSize(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Emails per Triage Run */}
+                <div className="settings-group">
+                  <div className="settings-label">Emails per Triage Run</div>
+                  <div className="segmented-row">
+                    {[3, 5, 10].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`seg-btn ${triageBatch === n ? "active" : ""}`}
+                        onClick={() => setTriageBatch(n)}
+                      >
+                        Latest {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Default Signature */}
+                <div className="settings-group">
+                  <label htmlFor="settings-signature" className="settings-label">
+                    Default Draft Signature
+                  </label>
+                  <input
+                    id="settings-signature"
+                    className="input settings-input"
+                    placeholder="Auto-replaces [Your Name] in drafts (optional)"
+                    value={signatureName}
+                    onChange={(e) => setSignatureName(e.target.value)}
+                  />
+                </div>
+
+                {/* Notifications Toggle */}
+                <div className="settings-row-toggle">
+                  <div>
+                    <div className="settings-label" style={{ marginBottom: 2 }}>
+                      Status Notifications
+                    </div>
+                    <div className="settings-hint">Show toast confirmations after triage &amp; actions</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={toastsEnabled}
+                    className={`toggle-switch ${toastsEnabled ? "on" : ""}`}
+                    onClick={() => setToastsEnabled((v) => !v)}
+                  >
+                    <span className="toggle-knob" />
+                  </button>
+                </div>
+
+                {/* Account Info */}
+                <div className="settings-account-info">
+                  <span>{health?.email_address || "Not signed in"}</span>
+                  <span>{tz}</span>
+                </div>
+              </div>
+
+              <div className="settings-footer">
+                <button
+                  type="button"
+                  className="btn btn-danger settings-logout-btn"
+                  onClick={() => {
+                    setShowSettings(false);
+                    setShowLogoutConfirm(true);
+                  }}
+                >
+                  <LogOut size={15} />
+                  <span>Log Out</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {showLogoutConfirm && (
           <div
